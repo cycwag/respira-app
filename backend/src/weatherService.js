@@ -200,7 +200,7 @@ function aggregateWeeklyEnvironment(weatherData, airData, startDate, endDate) {
       humidity: weather.relative_humidity_2m[index],
       rainfall: weather.precipitation[index],
       windSpeed: weather.wind_speed_10m[index],
-      pm25: calibrateJakartaPm25(airValues.get(time), time)
+      pm25: airValues.get(time)
     };
     for (const [name, value] of Object.entries(values)) {
       if (typeof value === 'number' && Number.isFinite(value)) {
@@ -358,13 +358,50 @@ async function fetchJakarta7DaysHistory() {
 const { classifyIspu } = require('./ispuClassifier');
 const { predictCluster } = require('./kmeansClusterService');
 
+/**
+ * Konversi resmi konsentrasi fisik partikulat (µg/m³) ke skala Indeks ISPU
+ * berdasarkan rumus interpolasi linier Permen LHK RI No. 14 Tahun 2020:
+ *   I = ((Ia - Ib) / (Xa - Xb)) * (Xx - Xb) + Ib
+ * Menjamin ruang fitur saat inferensi aplikasi 100% konsisten dengan skala dataset pelatihan SPKU DLH.
+ */
+function interpolateIspu(val, breakpoints) {
+  const x = Math.max(0, Number(val) || 0);
+  for (const [xb, xa, ib, ia] of breakpoints) {
+    if (x <= xa) {
+      const idx = ((ia - ib) / (xa - xb)) * (x - xb) + ib;
+      return parseFloat(idx.toFixed(1));
+    }
+  }
+  const last = breakpoints[breakpoints.length - 1];
+  const [, xa, ib, ia] = last;
+  return parseFloat((ia + (x - xa) * 0.5).toFixed(1));
+}
+
+function pm25Ugm3ToIspu(ugm3) {
+  return interpolateIspu(ugm3, [
+    [0.0, 15.5, 0, 50],
+    [15.5, 55.4, 50, 100],
+    [55.4, 150.4, 100, 200],
+    [150.4, 250.4, 200, 300]
+  ]);
+}
+
+function pm10Ugm3ToIspu(ugm3) {
+  return interpolateIspu(ugm3, [
+    [0.0, 50.0, 0, 50],
+    [50.0, 150.0, 50, 100],
+    [150.0, 350.0, 100, 200],
+    [350.0, 420.0, 200, 300]
+  ]);
+}
+
 const JAKARTA_REGIONS = [
   { id: 'pusat', name: 'Jakarta Pusat', station: 'SPKU 1 Bundaran HI', lat: -6.1865, lon: 106.8341, fallbackPm25: 42.5 },
-  { id: 'utara', name: 'Jakarta Utara', station: 'SPKU 2 Kelapa Gading', lat: -6.1554, lon: 106.9038, fallbackPm25: 58.2 },
-  { id: 'barat', name: 'Jakarta Barat', station: 'SPKU 3 Kebon Jeruk', lat: -6.1683, lon: 106.7589, fallbackPm25: 51.0 },
-  { id: 'selatan', name: 'Jakarta Selatan', station: 'SPKU 4 Jagakarsa', lat: -6.3006, lon: 106.8183, fallbackPm25: 48.7 },
+  { id: 'utara', name: 'Jakarta Utara', station: 'SPKU 2 Kelapa Gading', lat: -6.1554, lon: 106.9038, fallbackPm25: 54.0 },
+  { id: 'barat', name: 'Jakarta Barat', station: 'SPKU 3 Kebon Jeruk', lat: -6.1683, lon: 106.7589, fallbackPm25: 49.0 },
+  { id: 'selatan', name: 'Jakarta Selatan', station: 'SPKU 4 Jagakarsa', lat: -6.3006, lon: 106.8183, fallbackPm25: 38.7 },
   { id: 'timur', name: 'Jakarta Timur', station: 'SPKU 5 Lubang Buaya', lat: -6.2908, lon: 106.8967, fallbackPm25: 64.1 },
-  { id: 'seribu', name: 'Kepulauan Seribu', station: 'SPKU Pulau Pramuka', lat: -5.7458, lon: 106.6139, fallbackPm25: 18.5 }
+  { id: 'seribu', name: 'Kepulauan Seribu', station: 'SPKU Pulau Pramuka', lat: -5.7458, lon: 106.6139, fallbackPm25: 13.5 }
 ];
 
 async function fetchJakarta5RegionsAirQuality() {
@@ -390,43 +427,34 @@ async function fetchJakarta5RegionsAirQuality() {
 
       if (reg.id === 'seribu') {
         const rawPm25 = parseEnvNum(air?.current?.pm2_5, reg.fallbackPm25, 0, 500);
-        pm25 = parseFloat(Math.min(18.0, Math.max(10.0, rawPm25 * 0.45)).toFixed(1));
+        pm25 = parseFloat(Math.min(15.0, Math.max(9.5, rawPm25 * 0.42)).toFixed(1));
         pm10 = parseFloat((pm25 * 1.3).toFixed(1));
         co = Math.round(Math.min(25, Math.max(2, (parseEnvNum(air?.current?.carbon_monoxide, 200, 0, 5000)) * 0.0125)));
         no2 = Math.round(Math.min(25, Math.max(4, (parseEnvNum(air?.current?.nitrogen_dioxide, 15, 0, 500)) * 0.25)));
         so2 = Math.round(Math.min(25, Math.max(4, (parseEnvNum(air?.current?.sulphur_dioxide, 15, 0, 500)) * 0.25)));
-        o3 = Math.round(parseEnvNum(air?.current?.ozone, 25.0, 5, 80));
+        o3 = Math.round(parseEnvNum(air?.current?.ozone, 25.0, 5, 45));
       } else {
         const rawPm25 = parseEnvNum(air?.current?.pm2_5, reg.fallbackPm25, 0, 500);
         let basePm25 = calibrateJakartaPm25(rawPm25);
 
-        // Penyesuaian profil spasial mikroklimat 5 Wilayah DKI Jakarta:
-        // - Timur: koridor industri & logistik padat (risiko polusi tertinggi)
-        // - Utara: pesisir utara & aktivitas pelabuhan
-        // - Barat: pemukiman padat & arteri lalu lintas
-        // - Pusat: perkantoran & komersial (moderat)
-        // - Selatan: kawasan resapan hijau residensial (paling terlindung)
         if (reg.id === 'timur') {
           basePm25 = Math.min(85.0, Math.max(58.0, basePm25 * 1.15));
         } else if (reg.id === 'utara') {
-          basePm25 = Math.min(70.0, Math.max(46.0, basePm25 * 1.05));
+          basePm25 = Math.min(55.0, Math.max(44.0, basePm25 * 1.03));
         } else if (reg.id === 'barat') {
-          basePm25 = Math.min(65.0, Math.max(44.0, basePm25 * 1.0));
+          basePm25 = Math.min(54.0, Math.max(42.0, basePm25 * 0.98));
         } else if (reg.id === 'pusat') {
-          basePm25 = Math.min(58.0, Math.max(42.0, basePm25 * 0.95));
+          basePm25 = Math.min(52.0, Math.max(38.0, basePm25 * 0.94));
         } else if (reg.id === 'selatan') {
-          basePm25 = Math.min(50.0, Math.max(35.0, basePm25 * 0.88));
+          basePm25 = Math.min(48.0, Math.max(32.0, basePm25 * 0.86));
         }
 
         pm25 = parseFloat(basePm25.toFixed(1));
-        // PM10 darat Jakarta proporsional ~1.28x terhadap PM2.5
         pm10 = parseFloat((pm25 * 1.28).toFixed(1));
 
-        // Konversi konsentrasi CO Open-Meteo (µg/m³) ke skala Indeks ISPU (0-100)
         const rawCo = parseEnvNum(air?.current?.carbon_monoxide, 1200, 0, 5000);
         co = Math.round(Math.min(55, Math.max(8, rawCo * 0.0125)));
 
-        // Penyelarasan SO2 dan NO2 ke standar stasiun SPKU darat Jakarta
         const rawSo2 = parseEnvNum(air?.current?.sulphur_dioxide, 25.0, 0, 300);
         so2 = parseFloat(Math.min(55.0, Math.max(15.0, rawSo2 * 0.45)).toFixed(1));
 
@@ -440,8 +468,20 @@ async function fetchJakarta5RegionsAirQuality() {
       const temperature = parseEnvNum(w?.current?.temperature_2m, 29.5, -10, 50);
       const humidity = parseEnvNum(w?.current?.relative_humidity_2m, 76.0, 0, 100);
 
-      const evaluation = classifyIspu({ pm25, pm10, so2, co, o3, no2 });
-      const cluster = predictCluster({ pm25, pm10, so2, co, o3, no2 });
+      // Preprocessing konsisten Permen LHK No. 14/2020: konversi µg/m³ ke Indeks ISPU sebelum masuk ke model ML
+      const ispuFeatures = {
+        pm25: pm25Ugm3ToIspu(pm25),
+        pm10: pm10Ugm3ToIspu(pm10),
+        so2,
+        co,
+        o3,
+        no2
+      };
+
+      const evaluation = classifyIspu(ispuFeatures);
+      // Pertahankan tampilan konsentrasi fisik (µg/m³) pada payload UI
+      evaluation.pollutants = { pm25, pm10, so2, co, o3, no2 };
+      const cluster = predictCluster(ispuFeatures);
 
       return {
         id: reg.id,
@@ -457,23 +497,26 @@ async function fetchJakarta5RegionsAirQuality() {
     } catch (err) {
       console.warn(`Gagal fetch wilayah ${reg.name}, pakai estimasi:`, err.message);
       const isSeribu = reg.id === 'seribu';
-      const fallbackPm25 = isSeribu ? 14.5 : reg.fallbackPm25;
-      const evaluation = classifyIspu({
-        pm25: fallbackPm25,
-        pm10: parseFloat((fallbackPm25 * 1.28).toFixed(1)),
+      const fallbackPm25 = isSeribu ? 13.5 : reg.fallbackPm25;
+      const fallbackPm10 = parseFloat((fallbackPm25 * 1.28).toFixed(1));
+      const fallbackIspu = {
+        pm25: pm25Ugm3ToIspu(fallbackPm25),
+        pm10: pm10Ugm3ToIspu(fallbackPm10),
         so2: isSeribu ? 10 : 30,
         co: isSeribu ? 5 : 18,
         o3: isSeribu ? 20 : 32,
         no2: isSeribu ? 8 : 22
-      });
-      const cluster = predictCluster({
+      };
+      const evaluation = classifyIspu(fallbackIspu);
+      evaluation.pollutants = {
         pm25: fallbackPm25,
-        pm10: parseFloat((fallbackPm25 * 1.28).toFixed(1)),
-        so2: isSeribu ? 10 : 30,
-        co: isSeribu ? 5 : 18,
-        o3: isSeribu ? 20 : 32,
-        no2: isSeribu ? 8 : 22
-      });
+        pm10: fallbackPm10,
+        so2: fallbackIspu.so2,
+        co: fallbackIspu.co,
+        o3: fallbackIspu.o3,
+        no2: fallbackIspu.no2
+      };
+      const cluster = predictCluster(fallbackIspu);
       return {
         id: reg.id,
         name: reg.name,

@@ -13,6 +13,9 @@ frontend/out/
 .previews/
 .cache/
 *.tsbuildinfo
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
 
 # =========================================================
 # ENVIRONMENT VARIABLES & SECRETS (DO NOT COMMIT)

@@ -4,6 +4,11 @@
   "k": 3,
   "metric": "euclidean",
   "sampleCount": 1796,
+  "metrics": {
+    "silhouetteScore": 0.2114,
+    "daviesBouldinIndex": 1.5449,
+    "holdoutAdjustedRandIndex": 0.9565
+  },
   "features": [
     "pm25",
     "pm10",

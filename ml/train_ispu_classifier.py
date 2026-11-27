@@ -11,31 +11,23 @@ import json
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
+from sklearn.impute import SimpleImputer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.svm import SVC
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix, classification_report
 import joblib
-
-def load_real_dataset():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    data_path = os.path.join(base_dir, "data", "cleaned_ispu_dataset.csv")
-    
-    if not os.path.exists(data_path):
-        raise FileNotFoundError(f"Dataset belum ditemukan di: {data_path}. Jalankan ml/preprocess.py terlebih dahulu.")
-        
-    df = pd.read_csv(data_path)
-    return df
+from preprocess import load_harmonized_raw_ispu
 
 def train_and_evaluate():
     print("=" * 72)
-    print("RESPIRA - PELATIHAN MODEL KLASIFIKASI ISPU DKI JAKARTA (DATASET RIIL)")
+    print("RESPIRA - PELATIHAN MODEL KLASIFIKASI ISPU DKI JAKARTA (BEBAS LEAKAGE)")
     print("=" * 72)
     
-    # 1. Muat Dataset Riil
-    print("\n[1/5] Memuat dataset riil dari ml/data/cleaned_ispu_dataset.csv...")
-    df = load_real_dataset()
+    # 1. Muat Dataset Riil Mentah yang Telah Diharmonisasi Skemanya (Tanpa Imputasi Pra-Split)
+    print("\n[1/5] Memuat dataset riil SPKU DLH DKI Jakarta (sebelum imputasi)...")
+    df = load_harmonized_raw_ispu()
     print(f"Total Sampel Riil : {len(df)} baris")
     print("\nDistribusi Kelas Aktual (DLH DKI Jakarta):")
     print(df['category'].value_counts())
@@ -45,23 +37,27 @@ def train_and_evaluate():
     y = df['category_code']
     class_names = ["BAIK", "SEDANG", "TIDAK SEHAT"]
     
-    # 2. Train-Test Split (80% Train, 20% Test, Stratified)
+    # 2. Train-Test Split (80% Train, 20% Test, Stratified) SEBELUM Imputasi & Scaling
     print("\n[2/5] Membagi dataset (80% Data Latih, 20% Data Uji - Stratified)...")
-    X_train, X_test, y_train, y_test = train_test_split(
+    X_train_raw, X_test_raw, y_train, y_test = train_test_split(
         X, y, test_size=0.20, random_state=42, stratify=y
     )
-    print(f"Data Latih (Train) : {len(X_train)} sampel")
-    print(f"Data Uji (Test)    : {len(X_test)} sampel")
+    print(f"Data Latih (Train) : {len(X_train_raw)} sampel")
+    print(f"Data Uji (Test)    : {len(X_test_raw)} sampel")
     
-    # Scaling fitur untuk algoritma berbasis jarak (SVM & Logistic Regression)
+    # Imputasi Median & Scaling di-fit HANYA pada Data Latih (Bebas Data Leakage)
+    imputer = SimpleImputer(strategy='median')
+    X_train = pd.DataFrame(imputer.fit_transform(X_train_raw), columns=features)
+    X_test = pd.DataFrame(imputer.transform(X_test_raw), columns=features)
+    
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
     
-    # 3. Inisialisasi 3 Model Pembanding
+    # 3. Inisialisasi 3 Model Pembanding (Hyperparameter RF selaras dengan produksi)
     models = {
         "Random Forest Classifier": {
-            "model": RandomForestClassifier(n_estimators=100, max_depth=12, random_state=42),
+            "model": RandomForestClassifier(n_estimators=30, max_depth=8, random_state=42),
             "use_scaled": False
         },
         "Support Vector Machine (SVM)": {
@@ -74,8 +70,8 @@ def train_and_evaluate():
         }
     }
     
-    # 4. Pelatihan dan Evaluasi pada Data Riil
-    print("\n[3/5] Melatih dan menguji 3 model pada data uji riil...")
+    # 4. Pelatihan dan Evaluasi pada Data Latih & Data Uji Riil
+    print("\n[3/5] Melatih dan menguji 3 model pada data latih & uji riil...")
     results = {}
     
     for name, config in models.items():
@@ -85,8 +81,10 @@ def train_and_evaluate():
         X_te = X_test_scaled if config["use_scaled"] else X_test
         
         m.fit(X_tr, y_train)
+        y_train_pred = m.predict(X_tr)
         y_pred = m.predict(X_te)
         
+        train_acc = accuracy_score(y_train, y_train_pred)
         acc = accuracy_score(y_test, y_pred)
         prec = precision_score(y_test, y_pred, average='macro', zero_division=0)
         rec = recall_score(y_test, y_pred, average='macro', zero_division=0)
@@ -96,6 +94,7 @@ def train_and_evaluate():
         results[name] = {
             "model_obj": m,
             "use_scaled": config["use_scaled"],
+            "train_accuracy": round(train_acc * 100, 2),
             "accuracy": round(acc * 100, 2),
             "precision": round(prec * 100, 2),
             "recall": round(rec * 100, 2),

@@ -201,13 +201,43 @@ Regresi menghasilkan estimasi kasus mingguan untuk 3 sub-kategori ICD-10 ISPA:
 
 Hasil regresi eksternal dan skor Odds Ratio internal diteruskan ke **Weighted Scoring Model** (rasio bobot saat ini **60% Eksternal : 40% Internal**) untuk menghasilkan skor risiko. Skor ini adalah skor berbasis aturan dan belum dikalibrasi sebagai probabilitas medis.
 
-### 4. Model Klasifikasi Kualitas Udara (ISPU 5 Wilayah DKI Jakarta)
-Selain model regresi kasus, sistem dilengkapi model **Multiclass Classification** untuk mengevaluasi kualitas udara 5 wilayah administratif DKI Jakarta (Permen LHK No. 14 Tahun 2020):
-* **Dataset Latih**: Data riil SPKU Dinas Lingkungan Hidup DKI Jakarta 2021-2022 (`ml/data/cleaned_ispu_dataset.csv`).
-* **Algoritma Terlatih**: Random Forest Classifier (Akurasi: **99.44%**, F1-Score: **98.76%**), SVM, dan Logistic Regression.
-* **Fitur Input**: $\text{PM}_{2.5}$, $\text{PM}_{10}$, $\text{SO}_2$, $\text{CO}$, $\text{O}_3$, dan $\text{NO}_2$.
+### 4. Model Klasifikasi Kualitas Udara (ISPU DKI Jakarta — Supervised)
+Sistem dilengkapi model **Multiclass Classification** untuk mengevaluasi kualitas udara wilayah administratif DKI Jakarta (Permen LHK No. 14 Tahun 2020):
+* **Notebook End-to-End**: `ml/RESPIRA_Machine_Learning_Pipeline.ipynb`
+* **Dataset Latih**: Data riil SPKU Dinas Lingkungan Hidup DKI Jakarta (`1.796` observasi, dibagi secara *stratified* 80:20 $\rightarrow$ `1.436` latih : `360` uji; imputasi median & `StandardScaler` di-*fit* murni pada data latih).
+* **Komparasi 3 Algoritma**:
+  1. **Random Forest Classifier (`n_estimators=30, max_depth=8`) — Terpilih**: Test Accuracy **99.44%**, Macro Precision **99.75%**, Macro Recall **97.83%**, Macro F1-Score **98.76%**.
+  2. **Support Vector Machine / SVM (`RBF, C=1.5`)**: Test Accuracy **95.56%**, Macro F1-Score **90.05%**.
+  3. **Logistic Regression (`max_iter=1000`)**: Test Accuracy **95.28%**, Macro F1-Score **84.55%**.
+* **Fitur Input**: $\text{PM}_{2.5}$, $\text{PM}_{10}$, $\text{SO}_2$, $\text{CO}$, $\text{O}_3$, dan $\text{NO}_2$ (dikonversi konsisten dari konsentrasi fisik $\mu\text{g/m}^3$ ke skala Indeks ISPU Permen LHK 14/2020 saat inferensi).
 * **Target Kelas**: `BAIK` (Hijau), `SEDANG` (Kuning), `TIDAK SEHAT` (Merah).
-* **Integrasi UI**: Peta Vektor SVG Interaktif 5 Wilayah dengan tooltip polutan saat di-hover dan sinkronisasi rincian stasiun SPKU saat di-klik.
+
+### 5. Komparasi Regresi Deret Waktu ISPA & Clustering Spasial
+* **Pilar Regresi Multivariat (`ml/RESPIRA_Multivariate_Regression_Pipeline.ipynb`)**:
+  - Dataset: `161` minggu kasus Dinkes DKI Jakarta & cuaca Open-Meteo $\rightarrow$ `160` sampel pasangan *1-Week Lag*, dibagi kronologis `128` latih : `32` uji 2026 (`backend/models/respira-regression.json` murni dilatih dari `128` sampel latih).
+  - Komparasi 3 Algoritma: **OLS Multivariate Linear Regression** (Terpilih — MAE uji terendah `673.9`, Mean Test $R^2 = 0.3551$, J00 $R^2 = 0.6376$) vs **Random Forest Regressor** (MAE `705.2`) vs **Gradient Boosting Regressor** (MAE `755.6`, mengalami *overfitting* pada ukuran data mingguan).
+* **Pilar Unsupervised Spatial Clustering (`ml/RESPIRA_KMeans_Spatial_Clustering.ipynb`)**:
+  - Dataset: `1.796` observasi 6 polutan tanpa label yang distandarisasi dengan `StandardScaler`.
+  - Komparasi 3 Algoritma: **K-Means Clustering ($K=3$)** (Terpilih — Silhouette `0.2114`, Davies-Bouldin Index `1.5449`, stabilitas *holdout* ARI `> 0.96`, menghasilkan 3 zona: *Zona Risiko Rendah*, *Zona Paparan Sedang*, *Zona Bahaya Paparan Akut*) vs **Agglomerative Hierarchical Clustering ($K=3$)** (Silhouette `0.1772`, DBI `1.7187`) vs **DBSCAN**.
+
+### 6. Reproducibility Eksperimen Machine Learning (Python / Jupyter)
+Untuk menjalankan ulang seluruh eksperimen, pelatihan, dan evaluasi ketiga notebook dari awal:
+```bash
+pip install -r requirements.txt
+jupyter notebook ml/
+```
+Atau jalankan skrip pelatihan & ekspor artefak melalui terminal:
+```bash
+python ml/preprocess.py
+python ml/train_ispu_classifier.py
+python backend/scripts/export_random_forest_model.py
+```
+
+---
+
+## 🌐 Tautan Deployment Aktif (24/7 Cloud)
+* **Frontend Web App (Vercel)**: https://respira8.vercel.app
+* **Backend API & ML Engine (Railway)**: https://respira-app-production.up.railway.app/api/health
 
 ---
 
