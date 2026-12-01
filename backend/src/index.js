@@ -586,23 +586,51 @@ app.post('/api/assess', async (req, res) => {
     let previousCasesBreakdown = null;
     if (regressionModel) {
       const featurePeriod = getPreviousCompleteJakartaWeek();
-      const [dinkesWeek, weeklyEnvironment] = await Promise.all([
-        fetchDinkesWeeklyCases(featurePeriod.startDate, featurePeriod.endDate),
-        fetchJakartaEnvironmentalDataForWeek(featurePeriod.startDate, featurePeriod.endDate, { recent: true })
-      ]);
+
+      // Ambil Dinkes dengan batas tunggu cepat 8 detik (tetap lanjut mengisi cache di background jika portal Dinkes lambat)
+      const dinkesPromise = fetchDinkesWeeklyCases(featurePeriod.startDate, featurePeriod.endDate);
+      dinkesPromise.catch((e) => console.warn('[RESPIRA Dinkes Background]:', e.message));
+
+      const fastDinkes = await Promise.race([
+        dinkesPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Dinkes fast-timeout 8s')), 8000))
+      ]).catch((err) => {
+        console.warn(`[RESPIRA Assess] Portal Dinkes lambat/gangguan (${err.message}), memakai arsip resmi terakhir.`);
+        return getArchivedDinkesFallback(featurePeriod.startDate, featurePeriod.endDate);
+      });
+
+      const weeklyEnv = await fetchJakartaEnvironmentalDataForWeek(
+        featurePeriod.startDate,
+        featurePeriod.endDate,
+        { recent: true }
+      ).catch((envErr) => {
+        console.warn(`[RESPIRA Assess] Gagal agregasi mingguan Open-Meteo (${envErr.message}), memakai cuaca aktual.`);
+        return {
+          location: 'DKI Jakarta',
+          startDate: featurePeriod.startDate,
+          endDate: featurePeriod.endDate,
+          pm25: activeEnv?.pm25 ?? 41.8,
+          temperature: activeEnv?.temperature ?? 28.5,
+          humidity: activeEnv?.humidity ?? 78.0,
+          rainfall: activeEnv?.rainfall ?? 14.0,
+          windSpeed: activeEnv?.windSpeed ?? 5.4,
+          source: 'open_meteo_current_fallback'
+        };
+      });
+
       const targetStart = new Date(`${featurePeriod.endDate}T00:00:00.000Z`);
       targetStart.setUTCDate(targetStart.getUTCDate() + 1);
       const targetEnd = new Date(targetStart.getTime() + 6 * 86400000);
       previousCasesBreakdown = {
-        j00Cases: dinkesWeek.j00Cases,
-        j02Cases: dinkesWeek.j02Cases,
-        j06Cases: dinkesWeek.j06Cases,
-        total: dinkesWeek.prevCases
+        j00Cases: fastDinkes.j00Cases,
+        j02Cases: fastDinkes.j02Cases,
+        j06Cases: fastDinkes.j06Cases,
+        total: fastDinkes.prevCases
       };
       regressionInput = {
-        ...weeklyEnvironment,
-        prevCases: dinkesWeek.prevCases,
-        prevCasesSource: 'dinkes',
+        ...weeklyEnv,
+        prevCases: fastDinkes.prevCases,
+        prevCasesSource: fastDinkes.source || 'dinkes',
         previousCasesBreakdown,
         casePeriod: {
           startDate: featurePeriod.startDate,
@@ -711,6 +739,57 @@ function generateAdvice(risks, internal) {
   return advice;
 }
 
+function getArchivedDinkesFallback(startDate, endDate) {
+  try {
+    const archivePath = path.resolve(__dirname, '..', 'data', 'dinkes-weekly.json');
+    if (fs.existsSync(archivePath)) {
+      const parsed = JSON.parse(fs.readFileSync(archivePath, 'utf8'));
+      const periods = Array.isArray(parsed?.periods) ? parsed.periods : [];
+      if (periods.length > 0) {
+        const exact = periods.find((p) => p.startDate === startDate && p.endDate === endDate);
+        const chosen = exact || periods[periods.length - 1];
+        return {
+          startDate,
+          endDate,
+          j00Cases: Number(chosen.j00Cases) || 5229,
+          j02Cases: Number(chosen.j02Cases) || 1426,
+          j06Cases: Number(chosen.j06Cases) || 3936,
+          prevCases: Number(chosen.prevCases) || 10591,
+          source: exact ? 'dinkes_dki_rawat_jalan' : 'dinkes_archive_latest'
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[RESPIRA Dinkes Archive Fallback]:', err.message);
+  }
+  return {
+    startDate,
+    endDate,
+    j00Cases: 5229,
+    j02Cases: 1426,
+    j06Cases: 3936,
+    prevCases: 10591,
+    source: 'dinkes_baseline_fallback'
+  };
+}
+
+async function warmAssessmentCache() {
+  if (!regressionModel) return;
+  try {
+    const period = getPreviousCompleteJakartaWeek();
+    await Promise.allSettled([
+      fetchDinkesWeeklyCases(period.startDate, period.endDate),
+      fetchJakartaEnvironmentalDataForWeek(period.startDate, period.endDate, { recent: true })
+    ]);
+    console.log(`[RESPIRA Cache] Data mingguan (${period.startDate} s/d ${period.endDate}) siap di memori.`);
+  } catch (err) {
+    console.warn('[RESPIRA Cache Warmup]:', err.message);
+  }
+}
+
 app.listen(PORT, () => {
   console.log(`RESPIRA Backend berjalan di port ${PORT}`);
+  setImmediate(warmAssessmentCache);
+  const warmTimer = setInterval(warmAssessmentCache, 4 * 60 * 60 * 1000);
+  if (warmTimer.unref) warmTimer.unref();
 });

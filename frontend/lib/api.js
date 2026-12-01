@@ -1,6 +1,31 @@
 import { createClient } from '@supabase/supabase-js';
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000';
+const PRODUCTION_BACKEND_URL = 'https://respira-app-production.up.railway.app';
+
+function resolveBackendUrl() {
+  const raw = (process.env.NEXT_PUBLIC_BACKEND_URL || '').trim();
+  const isBrowserPublicHost =
+    typeof window !== 'undefined' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1';
+
+  if (!raw) {
+    return isBrowserPublicHost ? PRODUCTION_BACKEND_URL : 'http://localhost:5000';
+  }
+
+  let normalized = raw.replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(normalized)) {
+    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized);
+    normalized = `${isLocal ? 'http' : 'https'}://${normalized}`;
+  }
+
+  if (isBrowserPublicHost && /localhost|127\.0\.0\.1/i.test(normalized)) {
+    return PRODUCTION_BACKEND_URL;
+  }
+
+  return normalized;
+}
+
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://oixvdgrcyathdewfqvat.supabase.co';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
@@ -26,7 +51,7 @@ function getAuthHeaders() {
   return {};
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -37,7 +62,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
     return res;
   } catch (err) {
     if (err.name === 'AbortError') {
-      throw new Error('Koneksi ke server timeout (melebihi 15 detik).');
+      throw new Error('Koneksi ke server timeout (melebihi 30 detik).');
     }
     throw new Error('Gagal terhubung ke server backend.');
   } finally {
@@ -46,7 +71,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
 }
 
 export async function loginUser(email, password) {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/auth/login`, {
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: email.trim(), password })
@@ -59,7 +84,7 @@ export async function loginUser(email, password) {
 }
 
 export async function registerUser(fullName, email, password) {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/auth/register`, {
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -76,7 +101,7 @@ export async function registerUser(fullName, email, password) {
 }
 
 export async function saveProfile(profileData) {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/profile`, {
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/profile`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -93,7 +118,7 @@ export async function saveProfile(profileData) {
 
 export async function getProfile(userId) {
   if (!userId) throw new Error('ID profil diperlukan.');
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/profile/${userId}`, {
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/profile/${userId}`, {
     headers: {
       ...getAuthHeaders()
     }
@@ -106,7 +131,7 @@ export async function getProfile(userId) {
 }
 
 export async function assessRisk({ userId, internalFactors, externalFactors }) {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/assess`, {
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/assess`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -122,7 +147,7 @@ export async function assessRisk({ userId, internalFactors, externalFactors }) {
 }
 
 export async function getEnvironmentData() {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/environment`);
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/environment`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Gagal memuat data cuaca (status ${res.status}).`);
@@ -131,7 +156,7 @@ export async function getEnvironmentData() {
 }
 
 export async function getEnvironmentHistory() {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/environment/history`);
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/environment/history`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Gagal memuat data historis cuaca (status ${res.status}).`);
@@ -140,7 +165,7 @@ export async function getEnvironmentHistory() {
 }
 
 export async function getJakartaRegionsAirQuality() {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/environment/regions`);
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/environment/regions`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Gagal memuat kualitas udara 5 wilayah (status ${res.status}).`);
@@ -149,7 +174,7 @@ export async function getJakartaRegionsAirQuality() {
 }
 
 export async function fetchIspaNews(limit = 8) {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/news?limit=${limit}`);
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/news?limit=${limit}`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Gagal memuat berita (status ${res.status}).`);
@@ -161,7 +186,7 @@ export async function fetchArticleDetail(url) {
   if (!url || !/^https?:\/\//i.test(url)) {
     throw new Error('URL artikel tidak valid.');
   }
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/news/detail?url=${encodeURIComponent(url)}`);
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/news/detail?url=${encodeURIComponent(url)}`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Gagal memuat detail artikel (status ${res.status}).`);
@@ -170,7 +195,7 @@ export async function fetchArticleDetail(url) {
 }
 
 export async function getRegressionInfo() {
-  const res = await fetchWithTimeout(`${BACKEND_URL}/api/regression/info`);
+  const res = await fetchWithTimeout(`${resolveBackendUrl()}/api/regression/info`);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Gagal memuat info model regresi (status ${res.status}).`);
